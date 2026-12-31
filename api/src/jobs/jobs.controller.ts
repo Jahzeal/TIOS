@@ -35,6 +35,26 @@ export class JobsController {
     return this.jobsService.createUrlJob(req.user.userId, body.urls);
   }
 
+  @Post('jobs/import')
+  async importLeadsJob(
+    @Req() req: any,
+    @Body()
+    body: {
+      campaignName?: string;
+      autoFollowUp?: boolean;
+      leads: Array<{
+        name?: string;
+        companyName?: string;
+        email?: string;
+        phone?: string;
+        website?: string;
+        notes?: string;
+      }>;
+    },
+  ) {
+    return this.jobsService.importLeadsJob(req.user.userId, body);
+  }
+
   @Get('jobs')
   async findAllJobs(@Req() req: any) {
     return this.jobsService.findAllJobs(req.user.userId);

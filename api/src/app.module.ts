@@ -22,6 +22,7 @@ import { HunterModule } from './hunter/hunter.module';
 import { ApolloModule } from './apollo/apollo.module';
 import { MeetingsModule } from './meetings/meetings.module';
 import { AuthModule } from './auth/auth.module';
+import { SequencesModule } from './sequences/sequences.module';
 
 @Module({
   imports: [
@@ -47,6 +48,7 @@ import { AuthModule } from './auth/auth.module';
     ApolloModule,
     MeetingsModule,
     AuthModule,
+    SequencesModule,
   ],
 })
 export class AppModule {}

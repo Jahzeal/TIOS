@@ -13,12 +13,14 @@ import OutreachPanel from './OutreachPanel.jsx';
 import RepliesPanel from './RepliesPanel.jsx';
 import MeetingsPanel from './MeetingsPanel.jsx';
 import SettingsPanel from './SettingsPanel.jsx';
+import AutopilotPanel from './AutopilotPanel.jsx';
 
 /* ─── Navigation items ─── */
 const NAV_ITEMS = [
   { id: 'overview', label: 'Overview', Icon: Zap },
   { id: 'discovery', label: 'Lead Discovery', Icon: Search },
   { id: 'leads', label: 'Leads Database', Icon: FolderOpen },
+  { id: 'autopilot', label: '10-Step Autopilot', Icon: Target },
   { id: 'outreach', label: 'Outreach', Icon: Mail },
   { id: 'replies', label: 'Replies', Icon: MessageSquare },
   { id: 'meetings', label: 'Meetings', Icon: Calendar },
@@ -225,6 +227,7 @@ export default function Dashboard({ token, onLogout }) {
     overview: <Overview jobs={jobs} leads={leads} emailStats={emailStats} googleConnection={googleConnection} onNavigate={setActiveTab} />,
     discovery: <Discovery token={token} jobs={jobs} onRefresh={loadAll} onNotify={notify} onViewJobLeads={handleViewJobLeads} settings={settings} />,
     leads: <LeadsPanel token={token} leads={leads} jobs={jobs} leadFilterJobId={leadFilterJobId} setLeadFilterJobId={setLeadFilterJobId} onNotify={notify} onRefresh={loadAll} />,
+    autopilot: <AutopilotPanel token={token} leads={leads} onNotify={notify} />,
     outreach: <OutreachPanel leads={leads} selectedLeadId={selectedOutreachLeadId} setSelectedLeadId={setSelectedOutreachLeadId} token={token} onLoadAll={loadAll} />,
     replies: <RepliesPanel replies={replies} onViewReplyLead={(leadId) => {
       setSelectedOutreachLeadId(leadId);

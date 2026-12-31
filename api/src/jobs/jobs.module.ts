@@ -7,6 +7,7 @@ import { HunterModule } from '../hunter/hunter.module';
 import { ApolloModule } from '../apollo/apollo.module';
 import { AuthModule } from '../auth/auth.module';
 import { PrismaModule } from '../prisma/prisma.module';
+import { SequencesModule } from '../sequences/sequences.module';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { PrismaModule } from '../prisma/prisma.module';
     HunterModule,
     ApolloModule,
     AuthModule,
+    SequencesModule,
   ],
   controllers: [JobsController],
   providers: [JobsService],

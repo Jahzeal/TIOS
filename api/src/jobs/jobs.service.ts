@@ -1,9 +1,10 @@
-import { Injectable, Logger, OnModuleInit, Inject } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Inject, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { FirecrawlService } from '../firecrawl/firecrawl.service';
 import { EmailService } from '../email/email.service';
 import { HunterService } from '../hunter/hunter.service';
 import { ApolloService } from '../apollo/apollo.service';
+import { SequencesService } from '../sequences/sequences.service';
 
 @Injectable()
 export class JobsService implements OnModuleInit {
@@ -16,6 +17,7 @@ export class JobsService implements OnModuleInit {
     @Inject(EmailService) private emailService: EmailService,
     @Inject(HunterService) private hunter: HunterService,
     @Inject(ApolloService) private apollo: ApolloService,
+    @Optional() @Inject(SequencesService) private sequencesService?: SequencesService,
   ) {}
 
   onModuleInit() {
@@ -89,6 +91,179 @@ export class JobsService implements OnModuleInit {
       this.logger.error('Error triggering queue process:', err),
     );
     return job;
+  }
+
+  /**
+   * Import user-provided leads (CSV / manual list) into a campaign job
+   */
+  async importLeadsJob(
+    userId: string,
+    payload: {
+      campaignName?: string;
+      autoFollowUp?: boolean;
+      leads: Array<{
+        name?: string;
+        companyName?: string;
+        email?: string;
+        phone?: string;
+        website?: string;
+        notes?: string;
+      }>;
+    },
+  ) {
+    const rawLeads = Array.isArray(payload?.leads) ? payload.leads : [];
+    if (rawLeads.length === 0) {
+      return {
+        job: null,
+        importedCount: 0,
+        skippedCount: 0,
+        message: 'No leads provided to import.',
+      };
+    }
+
+    // Load existing user emails/phones to deduplicate
+    const userJobIds = (
+      await this.prisma.job.findMany({
+        where: { userId },
+        select: { id: true },
+      })
+    ).map((j) => j.id);
+
+    const existingLeads = userJobIds.length
+      ? await this.prisma.lead.findMany({
+          where: { jobId: { in: userJobIds } },
+          select: { email: true, phone: true },
+        })
+      : [];
+
+    const seenEmails = new Set(
+      existingLeads
+        .map((l) => l.email?.trim().toLowerCase())
+        .filter((e): e is string => Boolean(e)),
+    );
+    const seenPhones = new Set(
+      existingLeads
+        .map((l) => l.phone?.replace(/\s+/g, ''))
+        .filter((p): p is string => Boolean(p)),
+    );
+
+    const validToInsert: Array<{
+      name: string | null;
+      companyName: string;
+      email: string | null;
+      phone: string | null;
+      website: string | null;
+      notes: string | null;
+    }> = [];
+    let skippedCount = 0;
+
+    for (const row of rawLeads) {
+      const email = row.email ? row.email.trim().toLowerCase() : null;
+      const phone = row.phone ? row.phone.trim() : null;
+      const normalizedPhone = phone ? phone.replace(/\s+/g, '') : null;
+
+      if (!email && !phone) {
+        skippedCount++;
+        continue;
+      }
+
+      if ((email && seenEmails.has(email)) || (normalizedPhone && seenPhones.has(normalizedPhone))) {
+        skippedCount++;
+        continue;
+      }
+
+      if (email) seenEmails.add(email);
+      if (normalizedPhone) seenPhones.add(normalizedPhone);
+
+      let website = row.website ? row.website.trim() : null;
+      if (website && !/^https?:\/\//i.test(website)) {
+        website = `https://${website}`;
+      }
+
+      const companyName =
+        row.companyName?.trim() ||
+        row.name?.trim() ||
+        (email ? email.split('@')[1] : null) ||
+        'Imported Lead';
+
+      validToInsert.push({
+        name: row.name?.trim() || null,
+        companyName,
+        email,
+        phone,
+        website,
+        notes: row.notes?.trim() || null,
+      });
+    }
+
+    if (validToInsert.length === 0) {
+      return {
+        job: null,
+        importedCount: 0,
+        skippedCount,
+        message: 'All rows were duplicates or missing both email and phone.',
+      };
+    }
+
+    const campaignTitle =
+      payload.campaignName?.trim() ||
+      `Imported List (${new Date().toLocaleDateString()})`;
+
+    const job = await this.prisma.job.create({
+      data: {
+        userId,
+        type: 'IMPORT',
+        query: campaignTitle,
+        location: 'Imported',
+        status: 'COMPLETED',
+      },
+    });
+
+    const createdLeads = await Promise.all(
+      validToInsert.map((item) =>
+        this.prisma.lead.create({
+          data: {
+            jobId: job.id,
+            name: item.name,
+            companyName: item.companyName,
+            email: item.email,
+            phone: item.phone,
+            website: item.website,
+            notes: item.notes,
+            status: 'NEW',
+            emailStatus: item.email ? 'PENDING' : 'SKIPPED_NO_EMAIL',
+          },
+        }),
+      ),
+    );
+
+    this.logger.log(
+      `Imported ${createdLeads.length} leads (skipped ${skippedCount}) into Job ${job.id}`,
+    );
+
+    if (payload.autoFollowUp) {
+      const leadIds = createdLeads.map((l) => l.id);
+      if (this.sequencesService) {
+        this.sequencesService
+          .autoEnrollIfActive(userId, leadIds)
+          .catch((err) =>
+            this.logger.error('Error auto-enrolling imported leads:', err),
+          );
+      } else {
+        const emailLeads = createdLeads.filter((l) => Boolean(l.email));
+        Promise.allSettled(
+          emailLeads.map((l) => this.emailService.processEmailPipeline(l.id)),
+        ).catch((err) =>
+          this.logger.error('Error running auto follow-up on imported leads:', err),
+        );
+      }
+    }
+
+    return {
+      job,
+      importedCount: createdLeads.length,
+      skippedCount,
+    };
   }
 
   /**

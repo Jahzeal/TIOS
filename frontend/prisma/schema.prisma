@@ -69,11 +69,12 @@ model Lead {
   sentAt           DateTime?
   calls            Call[]
   appointments     Appointment[]
-  receivedEmails   ReceivedEmail[]
-  meetings         UpcomingMeeting[]
-  contacts         Contact[]
-  createdAt        DateTime          @default(now())
-  updatedAt        DateTime          @updatedAt
+  receivedEmails      ReceivedEmail[]
+  meetings            UpcomingMeeting[]
+  contacts            Contact[]
+  sequenceEnrollments SequenceEnrollment[]
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
 }
 
 model Contact {
@@ -148,6 +149,7 @@ model User {
   jobs                     Job[]
   settings                 Settings[]
   googleCalendarConnection GoogleCalendarConnection?
+  salesSequences           SalesSequence[]
 }
 
 model Settings {
@@ -331,5 +333,41 @@ model BundleDiscountRule {
   trialDays           Int      @default(14)
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
+}
+
+model SalesSequence {
+  id                 String               @id @default(uuid())
+  userId             String
+  user               User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name               String               @default("10-Step Omnichannel Autopilot")
+  isActive           Boolean              @default(true)
+  isDefault          Boolean              @default(true)
+  steps              Json                 @default("[]")
+  autoSearchEnabled  Boolean              @default(false)
+  autoSearchQuery    String               @default("")
+  autoSearchLocation String               @default("")
+  autoSearchKeywords String               @default("")
+  lastAutoRunAt      DateTime?
+  enrollments        SequenceEnrollment[]
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+}
+
+model SequenceEnrollment {
+  id           String        @id @default(uuid())
+  sequenceId   String
+  sequence     SalesSequence @relation(fields: [sequenceId], references: [id], onDelete: Cascade)
+  leadId       String
+  lead         Lead          @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  currentStep  Int           @default(0) // 0 = not started yet, 1..10 = last completed step
+  status       String        @default("ACTIVE") // ACTIVE, PAUSED, COMPLETED, CONVERTED, STOPPED
+  stopReason   String?
+  nextRunAt    DateTime      @default(now())
+  lastActionAt DateTime?
+  lastChannel  String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  @@unique([sequenceId, leadId])
 }
 

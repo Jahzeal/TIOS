@@ -1,6 +1,66 @@
 import { useState, useEffect } from 'react';
-import { Search, Clock, Loader, Trash2, X, FolderOpen, Square } from 'lucide-react';
+import { Search, Clock, Loader, Trash2, FolderOpen, Square, Upload, FileSpreadsheet } from 'lucide-react';
 import { API, T, StatusBadge, inputStyle } from './shared.jsx';
+
+const LEAD_FIELDS = [
+  { key: 'name', label: 'Contact Name' },
+  { key: 'companyName', label: 'Company' },
+  { key: 'email', label: 'Email' },
+  { key: 'phone', label: 'Phone' },
+  { key: 'website', label: 'Website' },
+  { key: 'notes', label: 'Notes' },
+];
+
+function parseCsvRows(rawText) {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return { headers: [], rows: [] };
+
+  const delimiter = lines[0].includes('\t') && !lines[0].includes(',') ? '\t' : ',';
+  const splitLine = (line) => {
+    const result = [];
+    let current = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          current += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === delimiter && !inQuotes) {
+        result.push(current.trim());
+        current = '';
+      } else {
+        current += ch;
+      }
+    }
+    result.push(current.trim());
+    return result;
+  };
+
+  const headers = splitLine(lines[0]);
+  const rows = lines.slice(1).map(splitLine);
+  return { headers, rows };
+}
+
+function guessColumnMapping(headers) {
+  const mapping = {};
+  headers.forEach((h, idx) => {
+    const norm = h.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (mapping.email === undefined && norm.includes('email')) mapping.email = idx;
+    else if (mapping.phone === undefined && (norm.includes('phone') || norm.includes('mobile') || norm.includes('tel') || norm.includes('whatsapp'))) mapping.phone = idx;
+    else if (mapping.companyName === undefined && (norm.includes('company') || norm.includes('business') || norm.includes('org'))) mapping.companyName = idx;
+    else if (mapping.name === undefined && (norm.includes('name') || norm.includes('contact') || norm.includes('person'))) mapping.name = idx;
+    else if (mapping.website === undefined && (norm.includes('web') || norm.includes('url') || norm.includes('domain') || norm.includes('site'))) mapping.website = idx;
+    else if (mapping.notes === undefined && (norm.includes('note') || norm.includes('comment') || norm.includes('desc'))) mapping.notes = idx;
+  });
+  return mapping;
+}
 
 export default function Discovery({ token, jobs, onRefresh, onNotify, onViewJobLeads, settings }) {
   const [discMode, setDiscMode] = useState('search');
@@ -10,6 +70,13 @@ export default function Discovery({ token, jobs, onRefresh, onNotify, onViewJobL
   const [urls,     setUrls]     = useState('');
   const [loading,  setLoading]  = useState(false);
   const [focused,  setFocused]  = useState(null);
+
+  // Import state
+  const [campaignName, setCampaignName] = useState('');
+  const [csvText, setCsvText] = useState('');
+  const [parsedCsv, setParsedCsv] = useState({ headers: [], rows: [] });
+  const [colMap, setColMap] = useState({});
+  const [autoFollowUp, setAutoFollowUp] = useState(true);
 
   useEffect(() => {
     if (settings) {
@@ -50,6 +117,76 @@ export default function Discovery({ token, jobs, onRefresh, onNotify, onViewJobL
     setLoading(false);
   };
 
+  const handleCsvInput = (text) => {
+    setCsvText(text);
+    const parsed = parseCsvRows(text);
+    setParsedCsv(parsed);
+    if (parsed.headers.length > 0) {
+      setColMap(guessColumnMapping(parsed.headers));
+    } else {
+      setColMap({});
+    }
+  };
+
+  const handleFileUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!campaignName) {
+      setCampaignName(file.name.replace(/\.[^/.]+$/, ''));
+    }
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      handleCsvInput(String(ev.target?.result || ''));
+    };
+    reader.readAsText(file);
+  };
+
+  const importLeads = async () => {
+    if (parsedCsv.rows.length === 0) {
+      onNotify('⚠️ Upload a CSV file or paste lead rows first');
+      return;
+    }
+    if (colMap.email === undefined && colMap.phone === undefined) {
+      onNotify('⚠️ Map at least an Email or Phone column');
+      return;
+    }
+
+    const mappedLeads = parsedCsv.rows.map((row) => ({
+      name: colMap.name !== undefined ? row[colMap.name] : undefined,
+      companyName: colMap.companyName !== undefined ? row[colMap.companyName] : undefined,
+      email: colMap.email !== undefined ? row[colMap.email] : undefined,
+      phone: colMap.phone !== undefined ? row[colMap.phone] : undefined,
+      website: colMap.website !== undefined ? row[colMap.website] : undefined,
+      notes: colMap.notes !== undefined ? row[colMap.notes] : undefined,
+    }));
+
+    setLoading(true);
+    try {
+      const res = await API('/api/jobs/import', token, {
+        method: 'POST',
+        body: JSON.stringify({
+          campaignName: campaignName || undefined,
+          autoFollowUp,
+          leads: mappedLeads,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.importedCount > 0) {
+        onNotify(`✅ Imported ${data.importedCount} leads${data.skippedCount ? ` (${data.skippedCount} skipped)` : ''}`);
+        setCsvText('');
+        setParsedCsv({ headers: [], rows: [] });
+        setColMap({});
+        setCampaignName('');
+        onRefresh();
+      } else {
+        onNotify(`⚠️ ${data.message || 'No valid leads imported'}`);
+      }
+    } catch {
+      onNotify('❌ Network error importing leads');
+    }
+    setLoading(false);
+  };
+
   const deleteJob = async (id) => {
     await API(`/api/jobs/${id}`, token, { method: 'DELETE' });
     onRefresh();
@@ -77,10 +214,11 @@ export default function Discovery({ token, jobs, onRefresh, onNotify, onViewJobL
         Launch automated B2B web scraping jobs. Enter custom keywords/titles to target specific roles manually, or leave it to inherit your default settings configuration.
       </p>
 
-      {/* Mode tabs */}
-      <div style={{ display: 'flex', gap: '0.4rem', marginBottom: '1.25rem' }}>
-        <button style={tabStyle(discMode === 'search')} onClick={() => setDiscMode('search')}>Search Discovery</button>
+      {/* Mode tabs — Lead Source Picker */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginBottom: '1.25rem' }}>
+        <button style={tabStyle(discMode === 'search')} onClick={() => setDiscMode('search')}>Auto-Find Leads (Search)</button>
         <button style={tabStyle(discMode === 'urls')}   onClick={() => setDiscMode('urls')}>Direct URL List</button>
+        <button style={tabStyle(discMode === 'import')} onClick={() => setDiscMode('import')}>Import Your Own Data (CSV)</button>
       </div>
 
       {discMode === 'search' ? (
@@ -96,7 +234,7 @@ export default function Discovery({ token, jobs, onRefresh, onNotify, onViewJobL
             Click <strong>"Search"</strong> at the bottom of the filters list to trigger the discovery campaign.
           </p>
         </div>
-      ) : (
+      ) : discMode === 'urls' ? (
         <>
           <div style={{ marginBottom: '1rem' }}>
             <label style={T.label}>URLs (one per line)</label>
@@ -119,6 +257,117 @@ export default function Discovery({ token, jobs, onRefresh, onNotify, onViewJobL
             </button>
           </div>
         </>
+      ) : (
+        <div style={{ marginBottom: '1.5rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem', marginBottom: '1rem' }}>
+            <div>
+              <label style={T.label}>Campaign Name (Optional)</label>
+              <input
+                style={inputStyle(focused === 'campaign')}
+                value={campaignName}
+                onChange={e => setCampaignName(e.target.value)}
+                onFocus={() => setFocused('campaign')}
+                onBlur={() => setFocused(null)}
+                placeholder="e.g. Q1 Inbound Prospects"
+              />
+            </div>
+            <div>
+              <label style={T.label}>Upload CSV File</label>
+              <label style={{
+                ...inputStyle(false),
+                display: 'flex', alignItems: 'center', gap: '0.5rem',
+                cursor: 'pointer', color: '#a5b4fc', borderStyle: 'dashed',
+              }}>
+                <Upload size={15} />
+                <span>Choose .csv file…</span>
+                <input type="file" accept=".csv,.txt" onChange={handleFileUpload} style={{ display: 'none' }} />
+              </label>
+            </div>
+          </div>
+
+          <div style={{ marginBottom: '1rem' }}>
+            <label style={T.label}>Or Paste CSV / Spreadsheet Rows (with header row)</label>
+            <textarea
+              style={{ ...inputStyle(focused === 'csv'), minHeight: 110, resize: 'vertical', fontFamily: 'monospace', fontSize: '0.78rem' }}
+              value={csvText}
+              onChange={e => handleCsvInput(e.target.value)}
+              onFocus={() => setFocused('csv')}
+              onBlur={() => setFocused(null)}
+              placeholder={'Name,Company,Email,Phone,Website,Notes\nJane Doe,Acme Corp,jane@acme.com,+15551234567,acme.com,Interested in demo'}
+            />
+          </div>
+
+          {parsedCsv.headers.length > 0 && (
+            <div style={{ padding: '1rem', borderRadius: 12, background: 'rgba(99,102,241,0.06)', border: '1px solid rgba(99,102,241,0.2)', marginBottom: '1rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.82rem', fontWeight: 700, color: '#f8fafc', marginBottom: '0.75rem' }}>
+                <FileSpreadsheet size={15} color="#818cf8" />
+                Map Columns ({parsedCsv.rows.length} rows detected)
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.65rem', marginBottom: '1rem' }}>
+                {LEAD_FIELDS.map(field => (
+                  <div key={field.key}>
+                    <label style={{ ...T.label, fontSize: '0.68rem' }}>{field.label}</label>
+                    <select
+                      value={colMap[field.key] ?? ''}
+                      onChange={e => setColMap(prev => ({
+                        ...prev,
+                        [field.key]: e.target.value === '' ? undefined : Number(e.target.value),
+                      }))}
+                      style={{ ...inputStyle(false), padding: '0.45rem 0.6rem', fontSize: '0.78rem', background: '#0f111a' }}
+                    >
+                      <option value="">-- Skip --</option>
+                      {parsedCsv.headers.map((h, idx) => (
+                        <option key={idx} value={idx}>{h || `Column ${idx + 1}`}</option>
+                      ))}
+                    </select>
+                  </div>
+                ))}
+              </div>
+
+              {parsedCsv.rows.length > 0 && (
+                <div style={{ overflowX: 'auto', marginBottom: '0.75rem' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.75rem' }}>
+                    <thead>
+                      <tr>
+                        <th style={T.th}>Name</th>
+                        <th style={T.th}>Company</th>
+                        <th style={T.th}>Email</th>
+                        <th style={T.th}>Phone</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {parsedCsv.rows.slice(0, 5).map((r, i) => (
+                        <tr key={i}>
+                          <td style={T.td}>{colMap.name !== undefined ? r[colMap.name] || '—' : '—'}</td>
+                          <td style={T.td}>{colMap.companyName !== undefined ? r[colMap.companyName] || '—' : '—'}</td>
+                          <td style={T.td}>{colMap.email !== undefined ? r[colMap.email] || '—' : '—'}</td>
+                          <td style={T.td}>{colMap.phone !== undefined ? r[colMap.phone] || '—' : '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.82rem', color: 'rgba(248,250,252,0.75)', marginBottom: '1rem', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={autoFollowUp}
+              onChange={e => setAutoFollowUp(e.target.checked)}
+            />
+            Start automated email follow-up immediately after import
+          </label>
+
+          <button
+            onClick={importLeads}
+            disabled={loading || parsedCsv.rows.length === 0}
+            style={{ ...T.btn, ...T.btnPrimary, display: 'inline-flex', alignItems: 'center', gap: '0.5rem', opacity: parsedCsv.rows.length === 0 ? 0.6 : 1 }}
+          >
+            {loading ? <><Loader size={15} />Importing…</> : <><Upload size={15} />Import &amp; Launch ({parsedCsv.rows.length} leads)</>}
+          </button>
+        </div>
       )}
 
       {/* Jobs table */}
